@@ -1,0 +1,303 @@
+- name: Enroll device and apply security baseline
+  hosts: devices
+  become: true
+  gather_facts: true
+
+  vars_files:
+    - vars/apps.yml
+
+  vars:
+    baseline_version: "1.0"
+    device_role: ""
+    mgmt_cidr: "192.168.121.0/24"      # lab LAN allowed to SSH in
+    cloud_cidr: "10.0.0.0/16"          # AWS VPC, allowed to scrape node_exporter over the VPN
+    ssh_disable_password_auth: false   # set true only once key-based login works
+    enforce_vpn_gate: false            # set true to block the VPN while the device is non-compliant
+    denied_apps: "{{ (role_apps.values() | list | flatten) | difference(role_apps[device_role]) }}"
+
+  pre_tasks:
+    - name: Require a valid device_role
+      ansible.builtin.assert:
+        that:
+          - device_role in role_apps
+        fail_msg: "Run with -e device_role=<{{ role_apps.keys() | list | join('|') }}>"
+
+  tasks:
+    # ---------------------------------------------------------------- packages
+    - name: Install baseline packages
+      ansible.builtin.apt:
+        name:
+          - ufw
+          - auditd
+          - unattended-upgrades
+          - prometheus-node-exporter
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+        lock_timeout: 120
+
+    # ---------------------------------------------------------------- firewall
+    - name: UFW - default deny incoming
+      community.general.ufw:
+        default: deny
+        direction: incoming
+
+    - name: UFW - default allow outgoing
+      community.general.ufw:
+        default: allow
+        direction: outgoing
+
+    - name: UFW - allow SSH from the lab LAN only (rate limited)
+      community.general.ufw:
+        rule: limit
+        port: "22"
+        proto: tcp
+        src: "{{ mgmt_cidr }}"
+
+    - name: UFW - allow Prometheus scraping from the cloud over the VPN
+      community.general.ufw:
+        rule: allow
+        port: "9100"
+        proto: tcp
+        src: "{{ cloud_cidr }}"
+
+    - name: UFW - enable
+      community.general.ufw:
+        state: enabled
+
+    # ---------------------------------------------------------------- SSH
+    - name: Gather installed packages
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Harden sshd (drop-in file)
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/10-innovatech.conf
+        mode: "0644"
+        content: |
+          PermitRootLogin no
+          X11Forwarding no
+          MaxAuthTries 3
+          LoginGraceTime 30
+          ClientAliveInterval 300
+          ClientAliveCountMax 2
+          PasswordAuthentication {{ 'no' if ssh_disable_password_auth | bool else 'yes' }}
+      when: "'openssh-server' in ansible_facts.packages"
+      notify: Reload sshd
+
+    - name: Validate sshd configuration
+      ansible.builtin.command: sshd -t
+      changed_when: false
+      when: "'openssh-server' in ansible_facts.packages"
+
+    # ---------------------------------------------------------------- kernel
+    - name: Kernel and network hardening
+      ansible.builtin.copy:
+        dest: /etc/sysctl.d/99-innovatech.conf
+        mode: "0644"
+        content: |
+          kernel.dmesg_restrict = 1
+          kernel.kptr_restrict = 2
+          fs.suid_dumpable = 0
+          net.ipv4.tcp_syncookies = 1
+          net.ipv4.conf.all.accept_redirects = 0
+          net.ipv4.conf.default.accept_redirects = 0
+          net.ipv4.conf.all.send_redirects = 0
+          net.ipv6.conf.all.accept_redirects = 0
+      notify: Reload sysctl
+
+    # ---------------------------------------------------------------- updates
+    - name: Enable automatic security updates
+      ansible.builtin.copy:
+        dest: /etc/apt/apt.conf.d/20auto-upgrades
+        mode: "0644"
+        content: |
+          APT::Periodic::Update-Package-Lists "1";
+          APT::Periodic::Unattended-Upgrade "1";
+          APT::Periodic::AutocleanInterval "7";
+
+    # ---------------------------------------------------------------- audit
+    - name: Audit rules for identity, SSH and VPN configuration
+      ansible.builtin.copy:
+        dest: /etc/audit/rules.d/innovatech.rules
+        mode: "0640"
+        content: |
+          -w /etc/passwd -p wa -k identity
+          -w /etc/shadow -p wa -k identity
+          -w /etc/sudoers -p wa -k privilege
+          -w /etc/sudoers.d/ -p wa -k privilege
+          -w /etc/ssh/sshd_config -p wa -k sshd
+          -w /etc/ssh/sshd_config.d/ -p wa -k sshd
+          -w /etc/ipsec.conf -p wa -k vpn
+          -w /etc/ipsec.secrets -p wa -k vpn
+      notify: Reload audit rules
+
+    - name: Ensure auditd is running
+      ansible.builtin.service:
+        name: auditd
+        state: started
+        enabled: true
+
+    - name: Ensure node_exporter is running
+      ansible.builtin.service:
+        name: prometheus-node-exporter
+        state: started
+        enabled: true
+
+    # ---------------------------------------------------------------- enrollment + role apps
+    - name: Create Innovatech state directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop:
+        - /etc/innovatech
+        - /var/lib/innovatech
+        - /var/lib/prometheus/node-exporter
+
+    - name: Install the applications allowed for this role
+      ansible.builtin.apt:
+        name: "{{ role_apps[device_role] }}"
+        state: present
+        lock_timeout: 120
+
+    - name: Remove applications that belong to other roles
+      ansible.builtin.apt:
+        name: "{{ denied_apps }}"
+        state: absent
+        lock_timeout: 120
+      when: denied_apps | length > 0
+
+    - name: Record the allowed and denied application lists
+      ansible.builtin.copy:
+        dest: "/etc/innovatech/apps.{{ item.name }}"
+        content: "{{ item.apps | join('\n') }}\n"
+        mode: "0644"
+      loop:
+        - { name: allowed, apps: "{{ role_apps[device_role] }}" }
+        - { name: denied, apps: "{{ denied_apps }}" }
+
+    - name: Record the device role
+      ansible.builtin.copy:
+        dest: /etc/innovatech/role
+        content: "{{ device_role }}\n"
+        mode: "0644"
+
+    - name: Write the enrollment record
+      ansible.builtin.copy:
+        dest: /etc/innovatech/enrollment.json
+        mode: "0644"
+        content: "{{ enrollment | to_nice_json }}\n"
+      vars:
+        enrollment:
+          device_id: "{{ ansible_facts['machine_id'] | hash('sha256') | truncate(16, True, '') }}"
+          hostname: "{{ ansible_facts['hostname'] }}"
+          role: "{{ device_role }}"
+          baseline_version: "{{ baseline_version }}"
+
+    - name: Record the first enrollment time (written once)
+      ansible.builtin.copy:
+        dest: /var/lib/innovatech/enrolled_at
+        content: "{{ ansible_facts['date_time']['iso8601'] }}\n"
+        force: false
+        mode: "0644"
+
+    # ---------------------------------------------------------------- compliance check
+    - name: Install the compliance check
+      ansible.builtin.copy:
+        src: files/innovatech-compliance
+        dest: /usr/local/sbin/innovatech-compliance
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: systemd service for the compliance check
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/innovatech-compliance.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Innovatech device compliance check
+
+          [Service]
+          Type=oneshot
+          ExecStart=/usr/local/sbin/innovatech-compliance --quiet
+          SuccessExitStatus=0 1
+      notify: Reload systemd
+
+    - name: systemd timer for the compliance check
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/innovatech-compliance.timer
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Run the Innovatech compliance check every 5 minutes
+
+          [Timer]
+          OnBootSec=1min
+          OnUnitActiveSec=5min
+
+          [Install]
+          WantedBy=timers.target
+      notify: Reload systemd
+
+    - name: Apply pending systemd changes
+      ansible.builtin.meta: flush_handlers
+
+    - name: Enable the compliance timer
+      ansible.builtin.systemd:
+        name: innovatech-compliance.timer
+        enabled: true
+        state: started
+
+    # ---------------------------------------------------------------- optional VPN gate
+    - name: VPN gate - drop-in directory
+      ansible.builtin.file:
+        path: /etc/systemd/system/strongswan-starter.service.d
+        state: directory
+        mode: "0755"
+      when: enforce_vpn_gate | bool
+
+    - name: VPN gate - require compliance before the tunnel starts
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/strongswan-starter.service.d/compliance-gate.conf
+        mode: "0644"
+        content: |
+          [Service]
+          ExecStartPre=/usr/local/sbin/innovatech-compliance --quiet
+      when: enforce_vpn_gate | bool
+      notify: Reload systemd
+
+    - name: VPN gate - remove when disabled
+      ansible.builtin.file:
+        path: /etc/systemd/system/strongswan-starter.service.d/compliance-gate.conf
+        state: absent
+      when: not (enforce_vpn_gate | bool)
+      notify: Reload systemd
+
+    # ---------------------------------------------------------------- result
+    - name: Run the compliance check now
+      ansible.builtin.command: /usr/local/sbin/innovatech-compliance
+      register: compliance
+      changed_when: false
+      failed_when: false
+
+    - name: Show the compliance result
+      ansible.builtin.debug:
+        msg: "{{ compliance.stdout_lines }}"
+
+  handlers:
+    - name: Reload sshd
+      ansible.builtin.service:
+        name: ssh
+        state: reloaded
+
+    - name: Reload sysctl
+      ansible.builtin.command: sysctl --system
+
+    - name: Reload audit rules
+      ansible.builtin.command: augenrules --load
+
+    - name: Reload systemd
+      ansible.builtin.systemd:
+        daemon_reload: true
