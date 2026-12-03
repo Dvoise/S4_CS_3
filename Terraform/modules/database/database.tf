@@ -1,5 +1,45 @@
-data "aws_subnet" "db" {
-  id = var.private_subnet_blue_id
+resource "aws_instance" "mysql_db" {
+  ami                    = data.aws_ami.ubuntu.id
+  instance_type          = "t3.micro"
+  subnet_id              = var.private_subnet_blue_id
+  vpc_security_group_ids = [var.db_sg_id]
+  iam_instance_profile   = aws_iam_instance_profile.db_profile.name
+  user_data_replace_on_change = true # keeps data
+
+  user_data = base64encode(<<-EOF
+    #!/bin/bash
+    apt-get update -y
+    apt-get install -y mysql-server
+
+    systemctl enable mysql
+    systemctl start mysql
+
+    sed -i 's/^bind-address.*/bind-address = 0.0.0.0/' /etc/mysql/mysql.conf.d/mysqld.cnf
+    systemctl restart mysql
+
+    mysql -e "CREATE DATABASE IF NOT EXISTS ${var.db_name};"
+    mysql -e "CREATE USER IF NOT EXISTS '${var.db_username}'@'%' IDENTIFIED WITH mysql_native_password BY '${var.db_password}';"
+    mysql -e "GRANT ALL PRIVILEGES ON ${var.db_name}.* TO '${var.db_username}'@'%';"
+    mysql -e "FLUSH PRIVILEGES;"
+
+    mysql -e "CREATE DATABASE IF NOT EXISTS soar;"
+    mysql -e "CREATE TABLE IF NOT EXISTS soar.events (id CHAR(36) PRIMARY KEY, ts DATETIME NOT NULL, source VARCHAR(64), event_type VARCHAR(128), severity FLOAT, source_ip VARCHAR(45), raw JSON);"
+    mysql -e "CREATE USER IF NOT EXISTS 'soar'@'%' IDENTIFIED WITH mysql_native_password BY '${var.soar_db_password}';"
+    mysql -e "GRANT INSERT, SELECT ON soar.events TO 'soar'@'%';"
+    mysql -e "FLUSH PRIVILEGES;"
+
+    mysql -e "CREATE USER IF NOT EXISTS 'grafana'@'%' IDENTIFIED WITH mysql_native_password BY '${var.grafana_db_password}';"
+    mysql -e "GRANT SELECT ON soar.events TO 'grafana'@'%';"
+    mysql -e "CREATE DATABASE IF NOT EXISTS grafana;"
+    mysql -e "CREATE USER IF NOT EXISTS 'grafana_app'@'%' IDENTIFIED WITH mysql_native_password BY '${var.grafana_db_password}';"
+    mysql -e "GRANT ALL PRIVILEGES ON grafana.* TO 'grafana_app'@'%';"
+    mysql -e "FLUSH PRIVILEGES;"
+  EOF
+  )
+
+  tags = {
+    Name = "self-managed-mysql"
+  }
 }
 
 data "aws_ami" "ubuntu" {
@@ -10,61 +50,11 @@ data "aws_ami" "ubuntu" {
     name   = "name"
     values = ["ubuntu/images/hvm-ssd/ubuntu-jammy-22.04-amd64-server-*"]
   }
+
   filter {
     name   = "virtualization-type"
     values = ["hvm"]
   }
-}
-
-resource "aws_ebs_volume" "db_data" {
-  availability_zone = data.aws_subnet.db.availability_zone
-  size              = var.data_volume_size_gb
-  type              = "gp3"
-  encrypted         = true
-
-  tags = {
-    Name       = "mysql-data"
-    Persistent = "true"
-  }
-
-  lifecycle {
-    prevent_destroy = true
-  }
-}
-
-resource "aws_instance" "mysql_db" {
-  ami                         = data.aws_ami.ubuntu.id
-  instance_type               = "t3.micro"
-  subnet_id                   = var.private_subnet_blue_id
-  vpc_security_group_ids      = [var.db_sg_id]
-  iam_instance_profile        = aws_iam_instance_profile.db_profile.name
-  user_data_replace_on_change = true #keeps data
-
-  metadata_options {
-    http_tokens = "required" # IMDSv2 only
-  }
-
-  user_data = templatefile("${path.module}/user_data.sh.tpl", {
-    volume_id_nodash      = replace(aws_ebs_volume.db_data.id, "-", "")
-    schema_b64            = base64encode(file("${path.module}/schema.sql"))
-    db_name               = var.db_name
-    db_username           = var.db_username
-    db_password           = var.db_password
-    lifecycle_db_password = var.lifecycle_db_password
-    soar_db_password      = var.soar_db_password
-    grafana_db_password   = var.grafana_db_password
-  })
-
-  tags = {
-    Name = "self-managed-mysql"
-  }
-}
-
-resource "aws_volume_attachment" "db_data" {
-  device_name                    = "/dev/sdf"
-  volume_id                      = aws_ebs_volume.db_data.id
-  instance_id                    = aws_instance.mysql_db.id
-  stop_instance_before_detaching = true
 }
 
 resource "aws_iam_role" "db_ssm_role" {

@@ -1,0 +1,80 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hr-portal-backend
+  namespace: innovatech-portal
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: hr-portal-backend
+  template:
+    metadata:
+      labels:
+        app: hr-portal-backend
+        tier: backend
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+      imagePullSecrets:
+        - name: ecr-pull
+      containers:
+        - name: api
+          image: 908133483049.dkr.ecr.eu-central-1.amazonaws.com/innovatech/hr-portal-backend:1.0.0
+          ports:
+            - containerPort: 8000
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+          envFrom:
+            - configMapRef:
+                name: portal-config
+          env:
+            - name: DB_HOST
+              valueFrom:
+                secretKeyRef:
+                  name: portal-secrets
+                  key: db_host
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: portal-secrets
+                  key: db_password
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 5
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "250m"
+              memory: "256Mi"
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hr-portal-service
+  namespace: innovatech-portal
+spec:
+  type: NodePort
+  selector:
+    app: hr-portal-backend
+  ports:
+    - port: 80
+      targetPort: 8000
+      nodePort: 30080

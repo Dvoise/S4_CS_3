@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Innovatech people portal</title>
+<style>
+:root{--ink:#1c2a33;--paper:#f5f6f3;--line:#d5d9d2;--accent:#0f6b5c;--warn:#a4301f;--muted:#5d6b73}
+@media(prefers-color-scheme:dark){:root{--ink:#e6ebe8;--paper:#151b1f;--line:#2e3a40;--accent:#4cc2a8;--warn:#ff8a78;--muted:#9aa9b1}}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.5 Georgia,"Times New Roman",serif}
+main{max-width:980px;margin:0 auto;padding:32px 20px 64px}
+h1{font-size:28px;margin:0 0 4px}h2{font-size:20px;margin:32px 0 12px}p{margin:0 0 12px;max-width:68ch}
+.muted{color:var(--muted)}header{display:flex;justify-content:space-between;align-items:baseline;gap:16px;flex-wrap:wrap}
+input,select,button{font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:4px;background:transparent;color:inherit}
+button{cursor:pointer;background:var(--accent);color:#fff;border-color:var(--accent)}button.ghost{background:transparent;color:var(--ink)}
+button.danger{background:var(--warn);border-color:var(--warn)}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+form{display:flex;gap:8px;flex-wrap:wrap;align-items:end}label{display:flex;flex-direction:column;font-size:14px;gap:4px}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:15px}th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+.tag{padding:2px 8px;border:1px solid var(--line);border-radius:10px;font-size:13px}.ACTIVE{color:var(--accent);border-color:var(--accent)}.OFFBOARDED{color:var(--warn);border-color:var(--warn)}
+#msg{min-height:24px;margin:12px 0;font-weight:bold}.hide{display:none}
+</style></head><body><main>
+<header><div><h1>Innovatech people portal</h1><span class="muted" id="who">Sign in with your work account</span></div><button class="ghost hide" id="out">Sign out</button></header>
+<div id="msg" role="status"></div>
+
+<section id="login"><form id="lf">
+<label>Email<input id="em" type="email" required autocomplete="username"></label>
+<label>Password<input id="pw" type="password" required autocomplete="current-password"></label>
+<label class="hide" id="npl">New password<input id="np" type="password" autocomplete="new-password"></label>
+<button>Sign in</button></form></section>
+
+<section id="emp" class="hide"><h2>Your profile</h2><div id="prof"></div>
+<p class="muted">You can only see your own record. HR tools are not available to your role.</p></section>
+
+<section id="hr" class="hide">
+<h2>Onboard a new employee</h2>
+<form id="of">
+<label>Name<input id="n" required></label><label>Email<input id="e" type="email" required></label>
+<label>Department<input id="d" required></label>
+<label>Role<select id="r"><option>Role1_Developer</option><option>Role2_Finance</option><option>HR_Admin</option></select></label>
+<button>Start onboarding</button></form>
+<h2>Employees</h2><div class="scroll"><table id="t"></table></div>
+<h2>Audit trail</h2><div class="scroll"><table id="a"></table></div>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id);let session=null;
+const say=(t,bad)=>{$("msg").textContent=t;$("msg").style.color=bad?"var(--warn)":"var(--accent)"};
+async function api(p,o={}){const r=await fetch(p,{method:o.body?"POST":"GET",headers:{"Content-Type":"application/json"},body:o.body&&JSON.stringify(o.body)});
+ const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.detail||r.statusText);return j}
+const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const table=(rows,cols)=>"<tr>"+cols.map(c=>`<th>${c}</th>`).join("")+"</tr>"+rows.map(r=>"<tr>"+cols.map(c=>`<td>${c==="status"?`<span class="tag ${esc(r[c])}">${esc(r[c])}</span>`:esc(r[c])}</td>`).join("")+"</tr>").join("");
+async function show(){
+ try{const m=await api("/api/me");$("login").classList.add("hide");$("out").classList.remove("hide");
+  const hr=m.groups.includes("HR_Admin");$("who").textContent=m.email+" · "+(m.groups.join(", ")||"no role");
+  $("hr").classList.toggle("hide",!hr);$("emp").classList.toggle("hide",hr);
+  if(hr)await refresh();else $("prof").innerHTML=m.employee?`<table>${table([m.employee],["name","department","role","status"])}</table>`:"No employee record found."}
+ catch(e){$("login").classList.remove("hide")}}
+async function refresh(){const [e,a]=await Promise.all([api("/api/employees"),api("/api/events")]);
+ $("t").innerHTML=table(e.map(x=>({...x,act:""})),["id","name","email","department","role","status"]).replace(/<\/tr>/,"<th></th></tr>");
+ [...$("t").rows].slice(1).forEach((tr,i)=>{const td=tr.insertCell();if(e[i].status==="ACTIVE"){const b=document.createElement("button");b.className="danger";b.textContent="Offboard";b.onclick=()=>off(e[i]);td.append(b)}});
+ $("a").innerHTML=table(a,["created_at","event_type","email","actor"])}
+async function off(x){if(!confirm(`Offboard ${x.name}? Access is revoked and personal data is anonymized.`))return;
+ try{await api(`/api/employees/${x.id}/offboard`,{body:{}});say(`Offboarding started for ${x.name}.`);poll()}catch(e){say(e.message,1)}}
+function poll(){let n=0;const i=setInterval(async()=>{await refresh();if(++n>6)clearInterval(i)},3000)}
+$("lf").onsubmit=async ev=>{ev.preventDefault();say("");
+ try{const r=await api("/api/login",{body:{email:$("em").value,password:$("pw").value,session,new_password:$("np").value||null}});
+  if(r.challenge){session=r.session;$("npl").classList.remove("hide");$("np").required=true;say("First sign-in: choose your own password.");return}
+  session=null;await show()}catch(e){say(e.message,1)}};
+$("of").onsubmit=async ev=>{ev.preventDefault();
+ try{await api("/api/employees/onboard",{body:{name:$("n").value,email:$("e").value,department:$("d").value,role:$("r").value}});
+  say("Onboarding started. The new employee appears below when the workflow finishes.");ev.target.reset();poll()}catch(e){say(e.message,1)}};
+$("out").onclick=async()=>{await api("/api/logout",{body:{}});location.reload()};
+show();
+</script></body></html>

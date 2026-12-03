@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: portal-config
+  namespace: innovatech-portal
+data:
+  AWS_REGION: "eu-central-1"
+  COGNITO_USER_POOL_ID: "eu-central-1_zjNsXlylP"
+  COGNITO_CLIENT_ID: "3n2tmtmecajlbs4b4pp7pgn9u4"
+  LIFECYCLE_API_URL: "https://9gnvm4g3pf.execute-api.eu-central-1.amazonaws.com"
+  DB_USER: "admin"
+  DB_NAME: "appdb"

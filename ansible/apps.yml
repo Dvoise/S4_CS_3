@@ -1,0 +1,8 @@
+role_apps:
+  hr:
+    - gnumeric
+  it:
+    - ncdu
+    - tree
+  finance:
+    - bc

@@ -18,24 +18,12 @@ variable "db_password" {
   sensitive = true
 }
 
-variable "lifecycle_db_password" {
-  description = "Password of the least-privilege 'lifecycle' user used by the portal API and onboarding Lambdas"
-  type        = string
-  sensitive   = true
-}
-
-variable "soar_db_password" {
-  type      = string
-  sensitive = true
+variable "soar_db_password" { 
+  type = string 
+  sensitive = true 
 }
 
 variable "grafana_db_password" {
   type      = string
   sensitive = true
-}
-
-variable "data_volume_size_gb" {
-  description = "Size of the persistent MySQL data volume"
-  type        = number
-  default     = 10
 }

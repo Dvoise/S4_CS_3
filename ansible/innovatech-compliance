@@ -1,0 +1,28 @@
+quiet=0; [ "$1" = "--quiet" ] && quiet=1
+fail=0
+
+denied_apps_absent() {
+  while read -r app; do
+    [ -n "$app" ] && dpkg -s "$app" >/dev/null 2>&1 && return 1
+  done < /etc/innovatech/apps.denied
+  return 0
+}
+
+check() {
+  if eval "$2" >/dev/null 2>&1; then result=PASS; else result=FAIL; fail=1; fi
+  [ "$quiet" = 0 ] && echo "$result  $1"
+}
+
+check "Firewall is active"                  "ufw status | grep -q 'Status: active'"
+check "Audit daemon is running"             "systemctl is-active --quiet auditd"
+check "Monitoring agent is running"         "systemctl is-active --quiet prometheus-node-exporter"
+check "SSH root login is disabled"          "grep -rqi '^PermitRootLogin no' /etc/ssh/sshd_config.d/"
+check "Device role is recorded"             "test -s /etc/innovatech/role"
+check "No apps from other roles installed"  "denied_apps_absent"
+
+# Prometheus textfile metric: 1 = compliant, 0 = not compliant
+metric=/var/lib/prometheus/node-exporter/innovatech_compliance.prom
+if [ -d "$(dirname "$metric")" ]; then
+  echo "innovatech_device_compliant $((1 - fail))" > "$metric.tmp" && mv "$metric.tmp" "$metric"
+fi
+exit "$fail"

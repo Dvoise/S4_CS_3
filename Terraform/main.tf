@@ -90,6 +90,39 @@ module "my_collector" {
   depends_on = [module.my_network]
 }
 
+module "my_k3s" {
+  source             = "./modules/k3s"
+  vpc_id             = module.my_network.vpc_id
+  private_subnet_ids = [module.my_network.private_subnet_blue_id, module.my_network.private_subnet_green_id]
+  public_subnet_ids  = [module.my_network.public_subnet_blue_id, module.my_network.public_subnet_green_id]
+  k3s_sg_id          = module.my_security.k3s_sg_id
+  monitoring_sg_id   = module.my_security.monitoring_sg_id
+}
+output "portal_url" { 
+  value = "http://${module.my_k3s.alb_dns_name}" 
+}
+
+output "k3s_server" { 
+  value = module.my_k3s.server_instance_id 
+}
+
+output "db_host" { 
+  value = module.my_database.db_private_ip 
+}
+
+module "my_lifecycle" {
+  source             = "./modules/lifecycle"
+  private_subnet_ids = [module.my_network.private_subnet_blue_id, module.my_network.private_subnet_green_id]
+  lambda_sg_id       = module.my_security.lambda_sg_id
+  db_host            = module.my_database.db_private_ip
+  db_password        = var.db_password
+  demo_temp_password = "Welcome-2026!x"
+}
+output "lifecycle" {
+  value     = module.my_lifecycle
+  sensitive = false
+}
+
 resource "aws_s3_bucket" "my_bucket" {
   bucket = "tonkata-tf-bucket-123-test"
 }

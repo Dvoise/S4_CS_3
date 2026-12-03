@@ -34,3 +34,4 @@ CREATE TABLE IF NOT EXISTS soar.events (
   id CHAR(36) PRIMARY KEY, ts DATETIME NOT NULL, source VARCHAR(64),
   event_type VARCHAR(128), severity FLOAT, source_ip VARCHAR(45), raw JSON
 );
+1

@@ -1,0 +1,22 @@
+{
+  "Comment": "Innovatech GDPR-Compliant Employee Offboarding Workflow",
+  "StartAt": "RevokeAccessAndAnonymize",
+  "States": {
+    "RevokeAccessAndAnonymize": {
+      "Type": "Task",
+      "Resource": "${OffboardLambdaArn}",
+      "Retry": [
+        {
+          "ErrorEquals": ["States.TaskFailed"],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Next": "OffboardingComplete"
+    },
+    "OffboardingComplete": {
+      "Type": "Succeed"
+    }
+  }
+}

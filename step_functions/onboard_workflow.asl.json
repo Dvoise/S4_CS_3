@@ -1,0 +1,52 @@
+{
+  "Comment": "Innovatech Employee Onboarding & Role-Based Workspace Provisioning Workflow",
+  "StartAt": "ProvisionIdentityAndDatabase",
+  "States": {
+    "ProvisionIdentityAndDatabase": {
+      "Type": "Task",
+      "Resource": "${OnboardLambdaArn}",
+      "Retry": [
+        {
+          "ErrorEquals": ["States.TaskFailed"],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 2,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "Next": "OnboardingFailed"
+        }
+      ],
+      "Next": "ProvisionDigitalWorkspace"
+    },
+    "ProvisionDigitalWorkspace": {
+      "Type": "Task",
+      "Resource": "${WorkspaceLambdaArn}",
+      "Retry": [
+        {
+          "ErrorEquals": ["States.TaskFailed"],
+          "IntervalSeconds": 3,
+          "MaxAttempts": 2,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "Next": "OnboardingFailed"
+        }
+      ],
+      "Next": "OnboardingSucceeded"
+    },
+    "OnboardingSucceeded": {
+      "Type": "Succeed"
+    },
+    "OnboardingFailed": {
+      "Type": "Fail",
+      "Error": "OnboardingWorkflowError",
+      "Cause": "Failed during identity creation or workspace enrollment."
+    }
+  }
+}
